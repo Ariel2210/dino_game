@@ -1,24 +1,14 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
-import { Play, Pause, RotateCcw, Volume2, VolumeX, Shield, Zap, Sparkles, Flame, Ghost, Star, Trophy, Smartphone, Monitor } from 'lucide-react';
+import { Play, Pause, RotateCcw, Volume2, VolumeX, Shield, Zap, Sparkles, Trophy, Smartphone, Monitor, Clock, Magnet } from 'lucide-react';
 import confetti from 'canvas-confetti';
 import { AVATARS } from './types/game';
+import CreatureAvatar from './components/CreatureAvatar';
 import { fetchLeaderboard, submitScore, isSupabaseConfigured } from './lib/supabase';
 import type { ScoreEntry } from './lib/supabase';
 import { loadProfile, saveProfile as persistProfile, loadHighScore, saveHighScore } from './lib/storage';
-import { aabbCollision, playerHitbox, obstacleHitbox, computeDifficulty, pickSpawnKind } from './game/engine';
-
-// Helper icon renderer
-export function renderAvatarIcon(avatarId: string, className = "w-6 h-6") {
-  switch (avatarId) {
-    case 'cyber_runner': return <Zap className={className} />;
-    case 'astro_fox': return <Sparkles className={className} />;
-    case 'mecha_dino': return <Shield className={className} />;
-    case 'solar_phoenix': return <Flame className={className} />;
-    case 'quantum_ghost': return <Ghost className={className} />;
-    case 'neon_valkyrie': return <Star className={className} />;
-    default: return <Sparkles className={className} />;
-  }
-}
+import { aabbCollision, playerHitbox, obstacleHitbox, computeDifficulty, pickSpawnKind, getEnvironmentIndex, ENVIRONMENTS, POWER_UPS, pickPowerUp } from './game/engine';
+import type { PowerUpKind } from './game/engine';
+import { drawCreature } from './game/drawCreatures';
 
 export default function App() {
   // Navigation State
@@ -42,6 +32,12 @@ export default function App() {
   const [leaderboard, setLeaderboard] = useState<ScoreEntry[]>([]);
   const [loadingLB, setLoadingLB] = useState<boolean>(false);
 
+  // Live gameplay HUD state
+  const [effectsUi, setEffectsUi] = useState<Record<PowerUpKind, number>>({ shield: 0, magnet: 0, warp: 0, double: 0 });
+  const [envName, setEnvName] = useState<string>(ENVIRONMENTS[0].name);
+  const [envBanner, setEnvBanner] = useState<string | null>(null);
+  const envBannerTimeout = useRef<number | undefined>(undefined);
+
   // Canvas & Game Loop Refs
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const requestRef = useRef<number>(0);
@@ -64,6 +60,10 @@ export default function App() {
     particles: [] as any[],
     stars: [] as any[],
     coinsList: [] as any[],
+    powerUpsList: [] as any[],
+    effects: { shield: 0, magnet: 0, warp: 0, double: 0 } as Record<PowerUpKind, number>,
+    lastUiEffects: { shield: 0, magnet: 0, warp: 0, double: 0 } as Record<PowerUpKind, number>,
+    envIndex: 0,
     spawnTimer: 0,
     gameSpeedMultiplier: 1,
     groundY: 0,
@@ -106,7 +106,7 @@ export default function App() {
 
   // Sound effects generator using Web Audio API
   const audioCtxRef = useRef<AudioContext | null>(null);
-  const playSound = useCallback((type: 'jump' | 'score' | 'coin' | 'gameover' | 'click') => {
+  const playSound = useCallback((type: 'jump' | 'score' | 'coin' | 'gameover' | 'click' | 'powerup' | 'shieldBreak') => {
     if (!soundEnabled) return;
     try {
       const AudioCtor = window.AudioContext || (window as any).webkitAudioContext;
@@ -152,6 +152,23 @@ export default function App() {
         gain.gain.linearRampToValueAtTime(0.01, now + 0.05);
         osc.start(now);
         osc.stop(now + 0.05);
+      } else if (type === 'powerup') {
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(520, now);
+        osc.frequency.setValueAtTime(660, now + 0.07);
+        osc.frequency.setValueAtTime(880, now + 0.14);
+        gain.gain.setValueAtTime(0.14, now);
+        gain.gain.linearRampToValueAtTime(0.01, now + 0.3);
+        osc.start(now);
+        osc.stop(now + 0.3);
+      } else if (type === 'shieldBreak') {
+        osc.type = 'square';
+        osc.frequency.setValueAtTime(300, now);
+        osc.frequency.exponentialRampToValueAtTime(80, now + 0.25);
+        gain.gain.setValueAtTime(0.16, now);
+        gain.gain.linearRampToValueAtTime(0.01, now + 0.25);
+        osc.start(now);
+        osc.stop(now + 0.25);
       }
     } catch (e) {
       // AudioContext policy error ignore
@@ -200,10 +217,18 @@ export default function App() {
     gameRef.current.obstacles = [];
     gameRef.current.particles = [];
     gameRef.current.coinsList = [];
+    gameRef.current.powerUpsList = [];
+    gameRef.current.effects = { shield: 0, magnet: 0, warp: 0, double: 0 };
+    gameRef.current.lastUiEffects = { shield: 0, magnet: 0, warp: 0, double: 0 };
+    gameRef.current.envIndex = 0;
     gameRef.current.spawnTimer = 0;
     gameRef.current.gameSpeedMultiplier = 1;
     gameRef.current.paused = false;
     gameRef.current.gameOver = false;
+
+    setEffectsUi({ shield: 0, magnet: 0, warp: 0, double: 0 });
+    setEnvName(ENVIRONMENTS[0].name);
+    setEnvBanner(null);
   };
 
   // Jump Action
@@ -313,25 +338,61 @@ export default function App() {
     updateCanvasSize();
     window.addEventListener('resize', updateCanvasSize);
 
+    let lastTime = performance.now();
+
     const loop = (currentTime: number) => {
-      void currentTime;
+      const dt = Math.min((currentTime - lastTime) / 1000, 0.05);
+      lastTime = currentTime;
 
       if (!gameRef.current.paused && !gameRef.current.gameOver) {
         // --- 1. UPDATE ---
         const g = gameRef.current;
+
+        // Tick power-up timers (frame-rate independent)
+        let effectsChanged = false;
+        (Object.keys(g.effects) as PowerUpKind[]).forEach((k) => {
+          if (g.effects[k] > 0) {
+            g.effects[k] = Math.max(0, g.effects[k] - dt);
+            if (Math.ceil(g.effects[k]) !== g.lastUiEffects[k]) {
+              effectsChanged = true;
+            }
+          }
+        });
+        // Throttle HUD refresh of effect counters (~4/s)
+        if (effectsChanged && currentTime - g.lastUiTime > 250) {
+          g.lastUiTime = currentTime;
+          g.lastUiEffects = {
+            shield: Math.ceil(g.effects.shield),
+            magnet: Math.ceil(g.effects.magnet),
+            warp: Math.ceil(g.effects.warp),
+            double: Math.ceil(g.effects.double),
+          };
+          setEffectsUi(g.lastUiEffects);
+        }
         
         // Increase difficulty over time
         const difficulty = computeDifficulty(g.score);
         g.gameSpeedMultiplier = difficulty.multiplier;
-        const currentSpeed = g.speed * g.gameSpeedMultiplier;
+        const currentSpeed = g.speed * g.gameSpeedMultiplier * (g.effects.warp > 0 ? 0.55 : 1);
 
-        // Score increment
-        g.score += 0.15;
+        // Score increment (double flux doubles it)
+        g.score += 0.15 * (g.effects.double > 0 ? 2 : 1);
         // Throttle React HUD updates (max ~10/s) to keep the render loop smooth
         if (Math.floor(g.score) !== g.lastUiScore && currentTime - g.lastUiTime > 100) {
           g.lastUiScore = Math.floor(g.score);
           g.lastUiTime = currentTime;
           setScore(g.lastUiScore);
+        }
+
+        // Environment shift every ENV_STEP points
+        const envIdx = getEnvironmentIndex(g.score);
+        if (envIdx !== g.envIndex) {
+          g.envIndex = envIdx;
+          const env = ENVIRONMENTS[envIdx];
+          setEnvName(env.name);
+          setEnvBanner(env.name);
+          if (envBannerTimeout.current) window.clearTimeout(envBannerTimeout.current);
+          envBannerTimeout.current = window.setTimeout(() => setEnvBanner(null), 2600);
         }
 
         // Player physics (jump & gravity)
@@ -386,6 +447,16 @@ export default function App() {
               collected: false
             });
           }
+
+          // Rare power-up drop, never at the very start of a run
+          if (g.score > 60 && Math.random() < 0.18) {
+            g.powerUpsList.push({
+              x: canvas.width + 90,
+              y: g.groundY - 90 - Math.random() * 45,
+              kind: pickPowerUp(Math.random()) as PowerUpKind,
+              size: 17,
+            });
+          }
         }
 
         // Update obstacles
@@ -398,6 +469,25 @@ export default function App() {
           const obsBox = obstacleHitbox(obs.x, obs.y, obs.width, obs.height);
 
           if (aabbCollision(playerBox, obsBox)) {
+            if (g.effects.shield > 0) {
+              // Shield absorbs the impact: destroy the obstacle with a burst
+              g.effects.shield = 0;
+              setEffectsUi((prev) => ({ ...prev, shield: 0 }));
+              playSound('shieldBreak');
+              for (let p = 0; p < 18; p++) {
+                g.particles.push({
+                  x: obs.x + obs.width / 2,
+                  y: obs.y + obs.height / 2,
+                  vx: (Math.random() - 0.5) * 6,
+                  vy: (Math.random() - 0.5) * 6,
+                  size: Math.random() * 3 + 1.5,
+                  color: '#38bdf8',
+                  alpha: 1,
+                });
+              }
+              g.obstacles.splice(i, 1);
+              continue;
+            }
             // Game Over!
             g.gameOver = true;
             playSound('gameover');
@@ -419,9 +509,21 @@ export default function App() {
           const coin = g.coinsList[i];
           coin.x -= currentSpeed;
 
-          // Check coin collection
           const playerCenterX = 80 + g.playerWidth / 2;
           const playerCenterY = g.playerY + g.playerHeight / 2;
+
+          // Magnet power-up pulls nearby relics toward the player
+          if (g.effects.magnet > 0) {
+            const dx = playerCenterX - coin.x;
+            const dy = playerCenterY - coin.y;
+            const d = Math.hypot(dx, dy);
+            if (d < 240 && d > 1) {
+              coin.x += (dx / d) * 7;
+              coin.y += (dy / d) * 7;
+            }
+          }
+
+          // Check coin collection
           const dist = Math.hypot(playerCenterX - coin.x, playerCenterY - coin.y);
 
           if (!coin.collected && dist < coin.radius + 24) {
@@ -433,6 +535,46 @@ export default function App() {
 
           if (coin.x < -30 || coin.collected) {
             g.coinsList.splice(i, 1);
+          }
+        }
+
+        // Update power-ups
+        for (let i = g.powerUpsList.length - 1; i >= 0; i--) {
+          const pu = g.powerUpsList[i];
+          pu.x -= currentSpeed;
+          pu.y += Math.sin(currentTime / 300 + pu.x / 60) * 0.6;
+
+          const playerBox = playerHitbox(80, g.playerY, g.playerWidth, g.playerHeight);
+          const puBox = { x: pu.x - pu.size, y: pu.y - pu.size, width: pu.size * 2, height: pu.size * 2 };
+
+          if (aabbCollision(playerBox, puBox)) {
+            g.effects[pu.kind as PowerUpKind] = POWER_UPS[pu.kind as PowerUpKind].duration;
+            g.lastUiEffects = {
+              shield: Math.ceil(g.effects.shield),
+              magnet: Math.ceil(g.effects.magnet),
+              warp: Math.ceil(g.effects.warp),
+              double: Math.ceil(g.effects.double),
+            };
+            setEffectsUi(g.lastUiEffects);
+            playSound('powerup');
+            const info = POWER_UPS[pu.kind as PowerUpKind];
+            for (let p = 0; p < 14; p++) {
+              g.particles.push({
+                x: pu.x,
+                y: pu.y,
+                vx: (Math.random() - 0.5) * 5,
+                vy: (Math.random() - 0.5) * 5,
+                size: Math.random() * 3 + 1,
+                color: info.color,
+                alpha: 1,
+              });
+            }
+            g.powerUpsList.splice(i, 1);
+            continue;
+          }
+
+          if (pu.x < -40) {
+            g.powerUpsList.splice(i, 1);
           }
         }
 
@@ -451,28 +593,44 @@ export default function App() {
       // --- 2. RENDER ---
       ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-      // Deep space gradient background
+      const g = gameRef.current;
+      const env = ENVIRONMENTS[g.envIndex];
+
+      // Environment-themed deep space gradient
       const bgGrad = ctx.createLinearGradient(0, 0, 0, canvas.height);
-      bgGrad.addColorStop(0, '#09090b');
-      bgGrad.addColorStop(0.7, '#18181b');
-      bgGrad.addColorStop(1, '#27272a');
+      bgGrad.addColorStop(0, env.skyTop);
+      bgGrad.addColorStop(0.7, env.skyMid);
+      bgGrad.addColorStop(1, env.skyBottom);
       ctx.fillStyle = bgGrad;
       ctx.fillRect(0, 0, canvas.width, canvas.height);
 
+      // Distant planet drifting with the world
+      const planetY = canvas.height * 0.3;
+      const planetX = canvas.width * 0.75 - ((performance.now() * 0.004 * (g.speed * g.gameSpeedMultiplier)) % (canvas.width * 1.6));
+      ctx.fillStyle = env.planet;
+      ctx.beginPath();
+      ctx.arc(planetX, planetY, 46, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = env.planet;
+      ctx.lineWidth = 8;
+      ctx.beginPath();
+      ctx.ellipse(planetX, planetY, 70, 16, -0.35, 0, Math.PI * 2);
+      ctx.stroke();
+
       // Draw Stars
-      gameRef.current.stars.forEach(star => {
+      g.stars.forEach(star => {
         ctx.fillStyle = `rgba(255, 255, 255, ${star.alpha})`;
         ctx.beginPath();
         ctx.arc(star.x, star.y, star.size, 0, Math.PI * 2);
         ctx.fill();
       });
 
-      // Draw Glowing Ground Horizon
-      const gY = gameRef.current.groundY;
-      ctx.strokeStyle = gameRef.current.avatar.color;
+      // Draw Glowing Ground Horizon (environment colour)
+      const gY = g.groundY;
+      ctx.strokeStyle = env.ground;
       ctx.lineWidth = 3;
       ctx.shadowBlur = 15;
-      ctx.shadowColor = gameRef.current.avatar.glowColor;
+      ctx.shadowColor = env.accent;
       ctx.beginPath();
       ctx.moveTo(0, gY);
       ctx.lineTo(canvas.width, gY);
@@ -480,9 +638,9 @@ export default function App() {
       ctx.shadowBlur = 0; // reset
 
       // Draw Grid lines on ground
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
+      ctx.strokeStyle = env.accent;
       ctx.lineWidth = 1;
-      const gridOffset = (performance.now() * 0.05 * (gameRef.current.speed * gameRef.current.gameSpeedMultiplier)) % 40;
+      const gridOffset = (performance.now() * 0.05 * (g.speed * g.gameSpeedMultiplier)) % 40;
       for (let x = -gridOffset; x < canvas.width; x += 40) {
         ctx.beginPath();
         ctx.moveTo(x, gY);
@@ -547,8 +705,72 @@ export default function App() {
         ctx.restore();
       });
 
+      // Draw Power-ups
+      g.powerUpsList.forEach(pu => {
+        const info = POWER_UPS[pu.kind as PowerUpKind];
+        const bob = Math.sin(performance.now() / 300 + pu.x / 60) * 0.12 + 1;
+        ctx.save();
+        ctx.translate(pu.x, pu.y);
+        ctx.scale(bob, bob);
+        ctx.rotate(Math.PI / 4);
+        ctx.shadowBlur = 18;
+        ctx.shadowColor = info.color;
+        ctx.fillStyle = '#0c0a09';
+        ctx.strokeStyle = info.color;
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.roundRect(-pu.size, -pu.size, pu.size * 2, pu.size * 2, 6);
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+
+        // Glyph
+        ctx.save();
+        ctx.translate(pu.x, pu.y);
+        ctx.fillStyle = info.color;
+        ctx.strokeStyle = info.color;
+        ctx.lineWidth = 2.5;
+        ctx.lineCap = 'round';
+        if (pu.kind === 'shield') {
+          ctx.beginPath();
+          ctx.moveTo(0, -8);
+          ctx.quadraticCurveTo(8, -6, 8, 0);
+          ctx.quadraticCurveTo(8, 7, 0, 10);
+          ctx.quadraticCurveTo(-8, 7, -8, 0);
+          ctx.quadraticCurveTo(-8, -6, 0, -8);
+          ctx.closePath();
+          ctx.stroke();
+        } else if (pu.kind === 'magnet') {
+          ctx.beginPath();
+          ctx.arc(0, -2, 7, Math.PI, 0);
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.moveTo(-7, -2);
+          ctx.lineTo(-7, 7);
+          ctx.moveTo(7, -2);
+          ctx.lineTo(7, 7);
+          ctx.stroke();
+        } else if (pu.kind === 'warp') {
+          ctx.beginPath();
+          ctx.arc(0, 0, 8, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.moveTo(0, 0);
+          ctx.lineTo(0, -5);
+          ctx.moveTo(0, 0);
+          ctx.lineTo(4, 2);
+          ctx.stroke();
+        } else {
+          ctx.font = 'bold 13px sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText('×2', 0, 1);
+        }
+        ctx.restore();
+      });
+
       // Draw Particles
-      gameRef.current.particles.forEach(p => {
+      g.particles.forEach(p => {
         ctx.fillStyle = p.color;
         ctx.globalAlpha = p.alpha;
         ctx.beginPath();
@@ -557,33 +779,17 @@ export default function App() {
         ctx.globalAlpha = 1;
       });
 
-      // Draw Player (Avatar)
-      const av = gameRef.current.avatar;
+      // Draw Player creature
+      const av = g.avatar;
       const px = 80;
-      const py = gameRef.current.playerY;
-      const pw = gameRef.current.playerWidth;
-      const ph = gameRef.current.playerHeight;
+      const py = g.playerY;
+      const pw = g.playerWidth;
+      const ph = g.playerHeight;
 
       ctx.save();
       ctx.shadowBlur = 20;
       ctx.shadowColor = av.glowColor;
-      ctx.fillStyle = av.color;
-
-      // Futuristic Pod / Runner Body shape
-      ctx.beginPath();
-      ctx.roundRect(px, py, pw, ph, 12);
-      ctx.fill();
-
-      // Visor / Eye glow
-      ctx.fillStyle = '#ffffff';
-      ctx.beginPath();
-      ctx.roundRect(px + pw * 0.4, py + 10, pw * 0.5, 14, 6);
-      ctx.fill();
-
-      // Energy core / accent line
-      ctx.fillStyle = av.accentColor;
-      ctx.fillRect(px + 8, py + ph - 12, pw - 16, 6);
-
+      drawCreature(ctx, av.id, px, py, pw, ph, { color: av.color, accent: av.accentColor });
       ctx.restore();
 
       requestRef.current = requestAnimationFrame(loop);
@@ -677,8 +883,8 @@ export default function App() {
             onClick={() => setActiveTab('avatar')}
             className="flex items-center gap-2 bg-zinc-900 border border-zinc-800 px-3 py-1.5 rounded-xl cursor-pointer hover:border-cyan-500/50 transition-colors"
           >
-            <div className="w-7 h-7 rounded-lg flex items-center justify-center" style={{ backgroundColor: currentAvatar.color }}>
-              {renderAvatarIcon(currentAvatar.id, "w-4 h-4 text-black")}
+            <div className="w-7 h-7 rounded-lg flex items-center justify-center" style={{ backgroundColor: currentAvatar.color + '33' }}>
+              <CreatureAvatar avatar={currentAvatar} className="w-6 h-6" />
             </div>
             <span className="text-sm font-medium hidden sm:inline">{playerName}</span>
           </div>
@@ -790,8 +996,8 @@ export default function App() {
             <div className="w-full flex items-center justify-between bg-zinc-900/80 border border-zinc-800 px-6 py-4 rounded-2xl mb-4 backdrop-blur-md">
               <div className="flex items-center gap-4">
                 <div className="flex items-center gap-2">
-                  <div className="w-8 h-8 rounded-lg flex items-center justify-center" style={{ backgroundColor: currentAvatar.color }}>
-                    {renderAvatarIcon(currentAvatar.id, "w-4 h-4 text-black")}
+                  <div className="w-8 h-8 rounded-lg flex items-center justify-center" style={{ backgroundColor: currentAvatar.color + '33' }}>
+                    <CreatureAvatar avatar={currentAvatar} className="w-7 h-7" animated />
                   </div>
                   <div>
                     <div className="text-xs text-zinc-400">Pilote</div>
@@ -835,6 +1041,34 @@ export default function App() {
               </div>
             </div>
 
+            {/* Live status strip: environment + active power-ups */}
+            <div className="w-full flex flex-wrap items-center justify-between gap-3 mb-4 px-1">
+              <div className="flex items-center gap-2 text-xs text-zinc-400">
+                <span className="w-2 h-2 rounded-full bg-cyan-400 animate-pulse" />
+                Environnement : <span className="text-zinc-200 font-semibold">{envName}</span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {(Object.keys(effectsUi) as PowerUpKind[]).filter((k) => effectsUi[k] > 0).map((k) => {
+                  const info = POWER_UPS[k];
+                  const Icon = k === 'shield' ? Shield : k === 'magnet' ? Magnet : k === 'warp' ? Clock : Zap;
+                  return (
+                    <span
+                      key={k}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold border"
+                      style={{ color: info.color, borderColor: info.color + '66', backgroundColor: info.color + '14' }}
+                    >
+                      <Icon className="w-3.5 h-3.5" />
+                      {info.name}
+                      <span className="font-mono opacity-80">{Math.ceil(effectsUi[k])}s</span>
+                    </span>
+                  );
+                })}
+                {Object.values(effectsUi).every((v) => v <= 0) && (
+                  <span className="text-[11px] text-zinc-500">Aucun bonus actif</span>
+                )}
+              </div>
+            </div>
+
             {/* Canvas Container */}
             <div className="relative w-full rounded-2xl overflow-hidden border border-zinc-800 bg-zinc-900 shadow-2xl">
               <canvas
@@ -843,6 +1077,13 @@ export default function App() {
                 onTouchStart={handleJump}
                 className="w-full h-[360px] block cursor-pointer touch-none"
               />
+
+              {/* Environment change banner */}
+              {envBanner && (
+                <div className="absolute top-4 left-1/2 -translate-x-1/2 px-5 py-2.5 rounded-xl bg-black/70 backdrop-blur-md border border-cyan-500/40 text-cyan-300 text-sm font-bold tracking-wide animate-pulse pointer-events-none">
+                  ✦ Nouvel environnement : {envBanner}
+                </div>
+              )}
 
               {/* PAUSED OVERLAY */}
               {gameState === 'paused' && (
@@ -1008,8 +1249,8 @@ export default function App() {
                     )}
 
                     <div>
-                      <div className="w-14 h-14 rounded-2xl flex items-center justify-center mb-4 shadow-lg" style={{ backgroundColor: avatar.color, boxShadow: `0 0 20px ${avatar.glowColor}` }}>
-                        {renderAvatarIcon(avatar.id, "w-7 h-7 text-black")}
+                      <div className="w-20 h-20 rounded-2xl flex items-center justify-center mb-4 shadow-lg" style={{ backgroundColor: avatar.color + '1f', boxShadow: `0 0 24px ${avatar.glowColor}` }}>
+                        <CreatureAvatar avatar={avatar} className="w-16 h-16" animated={isSelected} />
                       </div>
                       <h3 className="text-xl font-bold mb-1">{avatar.name}</h3>
                       <div className="text-xs font-semibold text-cyan-400 mb-3">{avatar.role}</div>
@@ -1073,8 +1314,8 @@ export default function App() {
                             {index + 1}
                           </div>
 
-                          <div className="w-9 h-9 rounded-xl flex items-center justify-center" style={{ backgroundColor: av.color }}>
-                            {renderAvatarIcon(av.id, "w-5 h-5 text-black")}
+                          <div className="w-9 h-9 rounded-xl flex items-center justify-center" style={{ backgroundColor: av.color + '26' }}>
+                            <CreatureAvatar avatar={av} className="w-7 h-7" />
                           </div>
 
                           <div>

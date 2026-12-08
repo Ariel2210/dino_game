@@ -43,3 +43,98 @@ export function pickSpawnKind(random: number): 'crystal' | 'drone' | 'coin' {
   if (random < 0.85) return 'drone';
   return 'coin';
 }
+
+// ---------------------------------------------------------------------------
+// Environments: the world shifts every ENV_STEP points.
+// ---------------------------------------------------------------------------
+
+export const ENV_STEP = 250;
+
+export interface Environment {
+  id: string;
+  name: string;
+  skyTop: string;
+  skyMid: string;
+  skyBottom: string;
+  ground: string;
+  accent: string;
+  planet: string;
+}
+
+export const ENVIRONMENTS: Environment[] = [
+  {
+    id: 'nebula',
+    name: 'Nébuleuse d’Azur',
+    skyTop: '#09090b',
+    skyMid: '#0b1a24',
+    skyBottom: '#12303f',
+    ground: '#22d3ee',
+    accent: 'rgba(34, 211, 238, 0.35)',
+    planet: 'rgba(34, 211, 238, 0.12)',
+  },
+  {
+    id: 'forge',
+    name: 'Forge Solaire',
+    skyTop: '#120806',
+    skyMid: '#241009',
+    skyBottom: '#3d1a0a',
+    ground: '#fb923c',
+    accent: 'rgba(251, 146, 60, 0.35)',
+    planet: 'rgba(248, 113, 113, 0.14)',
+  },
+  {
+    id: 'forest',
+    name: 'Forêt Quantique',
+    skyTop: '#04120b',
+    skyMid: '#072317',
+    skyBottom: '#0d3524',
+    ground: '#34d399',
+    accent: 'rgba(52, 211, 153, 0.35)',
+    planet: 'rgba(16, 185, 129, 0.14)',
+  },
+  {
+    id: 'void',
+    name: 'Vide Pourpre',
+    skyTop: '#0d0616',
+    skyMid: '#1c0b2e',
+    skyBottom: '#2e1245',
+    ground: '#c084fc',
+    accent: 'rgba(192, 132, 252, 0.35)',
+    planet: 'rgba(217, 70, 239, 0.14)',
+  },
+];
+
+export function getEnvironmentIndex(score: number): number {
+  return Math.floor(score / ENV_STEP) % ENVIRONMENTS.length;
+}
+
+export function getEnvironment(score: number): Environment {
+  return ENVIRONMENTS[getEnvironmentIndex(score)];
+}
+
+// ---------------------------------------------------------------------------
+// Power-ups
+// ---------------------------------------------------------------------------
+
+export type PowerUpKind = 'shield' | 'magnet' | 'warp' | 'double';
+
+export interface PowerUpInfo {
+  name: string;
+  description: string;
+  duration: number; // seconds
+  color: string;
+}
+
+export const POWER_UPS: Record<PowerUpKind, PowerUpInfo> = {
+  shield: { name: 'Bouclier Nova', description: 'Absorbe un impact', duration: 10, color: '#38bdf8' },
+  magnet: { name: 'Aimant Quantique', description: 'Attire les reliques', duration: 6, color: '#a78bfa' },
+  warp: { name: 'Distorsion', description: 'Ralentit le temps', duration: 5, color: '#34d399' },
+  double: { name: 'Double Flux', description: 'Score ×2', duration: 7, color: '#fbbf24' },
+};
+
+const POWER_UP_ORDER: PowerUpKind[] = ['shield', 'magnet', 'warp', 'double'];
+
+export function pickPowerUp(random: number): PowerUpKind {
+  const clamped = Math.min(Math.max(random, 0), 0.9999);
+  return POWER_UP_ORDER[Math.floor(clamped * POWER_UP_ORDER.length)];
+}

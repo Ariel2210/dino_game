@@ -1,6 +1,15 @@
 # Stellar Run · Chroniques du Cosmos
 
-Un endless runner cosmique original : choisissez votre avatar, fendez la galaxie, collectez des reliques et grimpez dans le classement mondial.
+Un endless runner cosmique original : choisissez votre créature-avatar, fendez la galaxie, collectez des reliques et des power-ups, et grimpez dans le classement mondial.
+
+## Fonctionnalités
+
+- **6 créatures jouables** dessinées à la main (renard, fantôme, phénix, dino, valkyrie, lynx cyber) avec leur propre silhouette en jeu.
+- **Endless runner Canvas** : saut (Espace / ↑ / tap), esquive (↓), pause (P), accélération progressive, collisions AABB justes, score en temps réel, record local, Game Over et redémarrage.
+- **Reliques ✦** à collecter et **4 power-ups** : Bouclier Nova (absorbe un impact), Aimant Quantique (attire les reliques), Distorsion (ralentit le temps), Double Flux (score ×2).
+- **Environnements évolutifs** : la palette et la planète changent toutes les 250 points (Nébuleuse d'Azur, Forge Solaire, Forêt Quantique, Vide Pourpre).
+- **Classement** en ligne via Supabase, avec repli automatique sur le classement local.
+
 
 ## Stack
 
