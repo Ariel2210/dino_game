@@ -2,11 +2,13 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type
 import { GameCanvas, type GameCanvasHandle } from './game/GameCanvas';
 import { getScores, saveScore } from './lib/scores';
 import { isSupabaseConfigured } from './lib/supabase';
+import { readSettings, subscribeSettings, writeSettings } from './lib/settings';
 import { AVATARS, DEFAULT_AVATAR, type GameStatus, type PlayerAvatar, type ScoreEntry } from './types';
 
 const AVATAR_KEY = 'dustbound:avatar:v1';
 const NAME_KEY = 'dustbound:name:v1';
 const BEST_KEY = 'dustbound:best:v1';
+const ONBOARDED_KEY = 'dustbound:onboarded:v1';
 
 function readAvatar(): PlayerAvatar {
   try {
@@ -39,6 +41,7 @@ export default function App() {
   const [savedMessage, setSavedMessage] = useState('');
   const [saving, setSaving] = useState(false);
   const [showAvatars, setShowAvatars] = useState(false);
+  const [settings, setSettings] = useState(() => readSettings());
 
   const currentAvatar = useMemo(() => AVATARS.find((item) => item.id === avatar.id) ?? AVATARS[0], [avatar.id]);
 
@@ -51,6 +54,7 @@ export default function App() {
   useEffect(() => { void refreshScores(); }, [refreshScores]);
   useEffect(() => { localStorage.setItem(AVATAR_KEY, JSON.stringify(avatar)); }, [avatar]);
   useEffect(() => { localStorage.setItem(NAME_KEY, name); }, [name]);
+  useEffect(() => subscribeSettings(setSettings), []);
 
   const handleStatus = useCallback((next: GameStatus) => setStatus(next), []);
   const handleScore = useCallback((next: number) => setScore(next), []);
@@ -65,7 +69,12 @@ export default function App() {
     setScoreError('');
   }, []);
 
-  const startGame = () => { setSavedMessage(''); setScoreError(''); gameRef.current?.start(); };
+  const startGame = () => {
+    setSavedMessage('');
+    setScoreError('');
+    try { localStorage.setItem(ONBOARDED_KEY, '1'); } catch { /* Storage can be unavailable. */ }
+    gameRef.current?.start();
+  };
   const togglePause = () => {
     if (status === 'running') gameRef.current?.pause();
     else if (status === 'paused') gameRef.current?.resume();
@@ -93,6 +102,10 @@ export default function App() {
       setSaving(false);
     }
   };
+
+  const isNewRunner = (() => {
+    try { return localStorage.getItem(ONBOARDED_KEY) !== '1'; } catch { return true; }
+  })();
 
   return (
     <div className="site-shell">
@@ -136,13 +149,15 @@ export default function App() {
                 <GameCanvas ref={gameRef} avatar={avatar} onStatus={handleStatus} onScore={handleScore} onGameOver={handleGameOver} />
                 {status !== 'running' && (
                   <div className={`game-overlay ${status}`}>
-                    {status === 'ready' && <><div className="overlay-icon">✦</div><span className="overlay-kicker">LE MONDE T’ATTEND</span><h3>Ready, {name.trim() || 'runner'}?</h3><p>Un saut au bon moment peut tout changer.</p><button className="primary-button" onClick={startGame}>Commencer la course <span>→</span></button><small>ESPACE / ↑ POUR SAUTER</small></>}
+                    {status === 'ready' && <><div className="overlay-icon">✦</div><span className="overlay-kicker">LE MONDE T’ATTEND</span><h3>Ready, {name.trim() || 'runner'}?</h3><p>Un saut au bon moment peut tout changer.</p>
+                      {isNewRunner && <p className="overlay-hint">Première course ? Espace / ↑ ou touche l’écran pour sauter.</p>}
+                      <button className="primary-button" onClick={startGame}>Commencer la course <span>→</span></button><small>ESPACE / ↑ POUR SAUTER</small></>}
                     {status === 'paused' && <><div className="overlay-icon">Ⅱ</div><span className="overlay-kicker">ON REPREND SON SOUFFLE</span><h3>Pause.</h3><p>Le désert peut attendre quelques secondes.</p><button className="primary-button" onClick={() => gameRef.current?.resume()}>Reprendre <span>→</span></button></>}
-                    {status === 'over' && <><div className="overlay-icon game-over-icon">↗</div><span className="overlay-kicker">FIN DE L’EXPÉDITION</span><h3>Encore un horizon ?</h3><p>Tu as parcouru <b>{scoreLabel(score)}</b> points de poussière.</p><button className="primary-button" onClick={startGame}>Rejouer <span>→</span></button></>}
+                    {status === 'over' && <><div className="overlay-icon game-over-icon">↗</div><span className="overlay-kicker">FIN DE L’EXPÉDITION</span><h3>Encore un horizon ?</h3><p>Tu as parcouru <b>{scoreLabel(score)}</b> points de poussière.</p><p className="overlay-guidance">Enregistre ton score ci-dessous pour figurer au classement.</p><button className="primary-button" onClick={startGame}>Rejouer <span>→</span></button><small className="overlay-shortcut">Espace / ↑ pour rejouer</small></>}
                   </div>
                 )}
               </div>
-              <div className="game-controls"><span><kbd>SPACE</kbd> / <kbd>↑</kbd> SAUTER</span><span><kbd>P</kbd> PAUSE</span><span className="touch-hint">TOUCHE L’ÉCRAN POUR SAUTER</span><button className="quiet-button" onClick={togglePause} disabled={status === 'ready' || status === 'over'}>{status === 'paused' ? 'Reprendre' : 'Pause'} <span>Ⅱ</span></button></div>
+              <div className="game-controls"><span><kbd>SPACE</kbd> / <kbd>↑</kbd> SAUTER</span><span><kbd>Échap</kbd> / <kbd>P</kbd> PAUSE</span><span className="touch-hint">TOUCHE L’ÉCRAN POUR SAUTER</span><button className="quiet-button" onClick={togglePause} disabled={status === 'ready' || status === 'over'}>{status === 'paused' ? 'Reprendre' : 'Pause'} <span>Ⅱ</span></button></div>
             </div>
             {status === 'over' && (
               <form className="save-score-card" onSubmit={submitScore}>
@@ -176,6 +191,44 @@ export default function App() {
               {scores.length > 0 ? <div className="leader-list">{scores.slice(0, 7).map((entry, index) => <div className={`leader-row ${index === 0 ? 'first' : ''}`} key={entry.id}><span className="leader-rank">{String(index + 1).padStart(2, '0')}</span><AvatarBadge avatar={{ id: entry.avatar_id, color: entry.avatar_color }} size="small" /><span className="leader-name">{entry.player_name}</span><strong className="leader-score">{entry.score.toLocaleString('fr-FR')}</strong></div>)}</div> : <div className="empty-leaderboard"><span>✧</span><p>Le tableau est encore vierge.</p><small>Ta première course peut ouvrir la marche.</small></div>}
               <button className="refresh-button" onClick={() => void refreshScores()}>Actualiser le classement <span>↻</span></button>
               {!isSupabaseConfigured && <p className="local-note">Mode local actif · Supabase sera connecté après la création du projet.</p>}
+            </section>
+
+            <section className="side-card settings-card" aria-labelledby="settings-title">
+              <div className="side-card-heading"><div><span className="section-kicker">04 / RÉGLAGES</span><h3 id="settings-title">Confort de jeu.</h3></div></div>
+              <div className="settings-list">
+                <div className="settings-row">
+                  <div className="settings-row-text">
+                    <strong>Réduire les effets animés</strong>
+                    <span>Diminue les secousses et animations du jeu.</span>
+                  </div>
+                  <button
+                    type="button"
+                    className={`settings-switch ${settings.reducedMotion ? 'is-on' : ''}`}
+                    role="switch"
+                    aria-checked={settings.reducedMotion}
+                    aria-label="Réduire les effets animés"
+                    onClick={() => writeSettings({ ...settings, reducedMotion: !settings.reducedMotion })}
+                  >
+                    <span className="settings-switch-thumb" />
+                  </button>
+                </div>
+                <div className="settings-row">
+                  <div className="settings-row-text">
+                    <strong>Couper le son</strong>
+                    <span>{settings.muted ? 'Son coupé' : 'Son activé'}.</span>
+                  </div>
+                  <button
+                    type="button"
+                    className={`settings-switch ${settings.muted ? 'is-on' : ''}`}
+                    role="switch"
+                    aria-checked={settings.muted}
+                    aria-label="Couper le son"
+                    onClick={() => writeSettings({ ...settings, muted: !settings.muted })}
+                  >
+                    <span className="settings-switch-thumb" />
+                  </button>
+                </div>
+              </div>
             </section>
           </aside>
         </section>
