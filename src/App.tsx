@@ -147,14 +147,14 @@ export default function App() {
                 {status !== 'running' && (
                   <div className={`game-overlay ${status}`}>
                     {status === 'ready' && <><div className="overlay-icon">✦</div><span className="overlay-kicker">LE MONDE T’ATTEND</span><h3>Ready, {name.trim() || 'runner'}?</h3><p>Un saut au bon moment peut tout changer.</p>
-                      {isNewRunner && <p className="overlay-hint">Première course ? Espace / ↑ ou touche l’écran pour sauter.</p>}
+                      {isNewRunner && <p className="overlay-hint">Première course ? Espace / ↑ pour sauter, ↓ pour t’abaisser sous les drones.</p>}
                       <button className="primary-button" onClick={startGame}>Commencer la course <span>→</span></button><small>ESPACE / ↑ POUR SAUTER</small></>}
                     {status === 'paused' && <><div className="overlay-icon">Ⅱ</div><span className="overlay-kicker">ON REPREND SON SOUFFLE</span><h3>Pause.</h3><p>Le désert peut attendre quelques secondes.</p><button className="primary-button" onClick={() => gameRef.current?.resume()}>Reprendre <span>→</span></button></>}
                     {status === 'over' && <><div className="overlay-icon game-over-icon">↗</div><span className="overlay-kicker">FIN DE L’EXPÉDITION</span><h3>Encore un horizon ?</h3><p>Tu as parcouru <b>{scoreLabel(score)}</b> points de poussière.</p><p className="overlay-guidance">Enregistre ton score ci-dessous pour figurer au classement.</p><button className="primary-button" onClick={startGame}>Rejouer <span>→</span></button><small className="overlay-shortcut">Espace / ↑ pour rejouer</small></>}
                   </div>
                 )}
               </div>
-              <div className="game-controls"><span><kbd>SPACE</kbd> / <kbd>↑</kbd> SAUTER</span><span><kbd>Échap</kbd> / <kbd>P</kbd> PAUSE</span><span className="touch-hint">TOUCHE L’ÉCRAN POUR SAUTER</span><button className="quiet-button" onClick={togglePause} disabled={status === 'ready' || status === 'over'}>{status === 'paused' ? 'Reprendre' : 'Pause'} <span>Ⅱ</span></button></div>
+              <div className="game-controls"><span><kbd>SPACE</kbd> / <kbd>↑</kbd> SAUTER</span><span><kbd>↓</kbd> / <kbd>S</kbd> S’ABAISSER</span><span><kbd>Échap</kbd> / <kbd>P</kbd> PAUSE</span><span className="touch-hint">TOUCHE L’ÉCRAN POUR SAUTER</span><button className="quiet-button duck-button" onPointerDown={() => gameRef.current?.duck(true)} onPointerUp={() => gameRef.current?.duck(false)} onPointerLeave={() => gameRef.current?.duck(false)} onPointerCancel={() => gameRef.current?.duck(false)} disabled={status !== 'running'}>Baisser <span>↓</span></button><button className="quiet-button" onClick={togglePause} disabled={status === 'ready' || status === 'over'}>{status === 'paused' ? 'Reprendre' : 'Pause'} <span>Ⅱ</span></button></div>
             </div>
             {status === 'over' && (
               <form className="save-score-card" onSubmit={submitScore}>

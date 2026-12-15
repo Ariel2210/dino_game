@@ -10,12 +10,13 @@ const GROUND = 292;
 
 interface Obstacle { x: number; width: number; height: number; kind: 'crystal' | 'monolith' | 'drone'; passed: boolean }
 interface Particle { x: number; y: number; vx: number; vy: number; life: number; maxLife: number; size: number }
-interface Runner { y: number; vy: number; onGround: boolean; runCycle: number }
+interface Runner { y: number; vy: number; onGround: boolean; runCycle: number; ducking: boolean }
 
 export interface GameCanvasHandle {
   start: () => void;
   pause: () => void;
   resume: () => void;
+  duck: (held: boolean) => void;
 }
 
 interface Props {
@@ -30,13 +31,18 @@ function roundedRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: num
   ctx.roundRect(x, y, w, h, r);
 }
 
-function drawAvatar(ctx: CanvasRenderingContext2D, avatarId: AvatarId, color: string, x: number, bottom: number, cycle: number, airborne: boolean): void {
-  const gait = airborne ? 0 : Math.sin(cycle * 2.4);
-  const gait2 = airborne ? 0 : Math.sin(cycle * 2.4 + 1.2);
-  const bob = airborne ? 0 : Math.sin(cycle) * 2.2 + gait2 * 0.35;
+function drawAvatar(ctx: CanvasRenderingContext2D, avatarId: AvatarId, color: string, x: number, bottom: number, cycle: number, airborne: boolean, ducking: boolean): void {
+  const gait = airborne || ducking ? 0 : Math.sin(cycle * 2.4);
+  const gait2 = airborne || ducking ? 0 : Math.sin(cycle * 2.4 + 1.2);
+  const bob = airborne || ducking ? 0 : Math.sin(cycle) * 2.2 + gait2 * 0.35;
   const top = bottom - 57 + bob;
-  const tilt = airborne ? 0 : gait * 0.045;
+  const tilt = airborne || ducking ? 0 : gait * 0.045;
   ctx.save();
+  if (ducking) {
+    ctx.translate(0, bottom);
+    ctx.scale(1, 0.62);
+    ctx.translate(0, -bottom);
+  }
   ctx.translate(x, top);
   ctx.rotate(tilt);
   ctx.fillStyle = 'rgba(8, 12, 24, .20)';
@@ -121,12 +127,13 @@ export const GameCanvas = forwardRef<GameCanvasHandle, Props>(function GameCanva
   const avatarRef = useRef(avatar);
   const statusRef = useRef<GameStatus>('ready');
   const settingsRef = useRef(readSettings());
-  const runner = useRef<Runner>({ y: GROUND, vy: 0, onGround: true, runCycle: 0 });
+  const runner = useRef<Runner>({ y: GROUND, vy: 0, onGround: true, runCycle: 0, ducking: false });
+  const duckHeld = useRef(false);
   const obstacles = useRef<Obstacle[]>([]);
   const particles = useRef<Particle[]>([]);
   const distance = useRef(0);
   const score = useRef(0);
-  const speed = useRef(350);
+  const speed = useRef(370);
   const spawnTimer = useRef(1.05);
   const elapsed = useRef(0);
   const lastFrame = useRef(0);
@@ -154,12 +161,13 @@ export const GameCanvas = forwardRef<GameCanvasHandle, Props>(function GameCanva
 
   const start = useCallback(() => {
     unlockAudio();
-    runner.current = { y: GROUND, vy: 0, onGround: true, runCycle: 0 };
+    runner.current = { y: GROUND, vy: 0, onGround: true, runCycle: 0, ducking: false };
+    duckHeld.current = false;
     obstacles.current = [];
     particles.current = [];
     distance.current = 0;
     score.current = 0;
-    speed.current = 350;
+    speed.current = 370;
     spawnTimer.current = 0.8;
     elapsed.current = 0;
     lastScoreEmit.current = 0;
@@ -175,10 +183,11 @@ export const GameCanvas = forwardRef<GameCanvasHandle, Props>(function GameCanva
 
   const pause = useCallback(() => { if (statusRef.current === 'running') setStatus('paused'); }, [setStatus]);
   const resume = useCallback(() => { if (statusRef.current === 'paused') setStatus('running'); }, [setStatus]);
-  useImperativeHandle(ref, () => ({ start, pause, resume }), [start, pause, resume]);
+  const duck = useCallback((held: boolean) => { duckHeld.current = held; }, []);
+  useImperativeHandle(ref, () => ({ start, pause, resume, duck }), [start, pause, resume, duck]);
 
   const jump = useCallback(() => {
-    if (statusRef.current !== 'running' || !runner.current.onGround) return;
+    if (statusRef.current !== 'running' || !runner.current.onGround || duckHeld.current) return;
     unlockAudio();
     runner.current.vy = -690;
     runner.current.onGround = false;
@@ -209,11 +218,13 @@ export const GameCanvas = forwardRef<GameCanvasHandle, Props>(function GameCanva
       }
       if (running) {
         const wasOnGround = runner.current.onGround;
+        runner.current.ducking = duckHeld.current && runner.current.onGround;
+        if (duckHeld.current && !runner.current.onGround && runner.current.vy < 520) runner.current.vy += 900 * simDt;
         elapsed.current += simDt;
         const currentSpeed = speed.current;
         distance.current += currentSpeed * simDt;
         score.current = Math.floor(distance.current / 8);
-        speed.current = Math.min(700, 350 + score.current * 0.055);
+        speed.current = Math.min(740, 370 + score.current * 0.065);
         runner.current.vy += 1850 * simDt;
         runner.current.y += runner.current.vy * simDt;
         if (runner.current.y >= GROUND) {
@@ -245,13 +256,13 @@ export const GameCanvas = forwardRef<GameCanvasHandle, Props>(function GameCanva
                 ? { width: 30 + Math.random() * 12, height: 38 + Math.random() * 25 }
                 : kind === 'monolith'
                   ? { width: 28 + Math.random() * 15, height: 48 + Math.random() * 24 }
-                  : { width: 58, height: 92 + Math.random() * 12 };
+                  : { width: 58, height: 50 + Math.random() * 8 };
               obstacles.current.push({ x: WIDTH + 30, width: dimensions.width, height: dimensions.height, kind, passed: false });
               spawnTimer.current = score.current < 60
-                ? Math.max(0.72, 1.45 - score.current / 1800) + Math.random() * 0.45
+                ? Math.max(0.68, 1.32 - score.current / 2000) + Math.random() * 0.35
                 : Math.max(0.95, first.delay);
             } else {
-              spawnTimer.current = Math.max(0.72, 1.45 - score.current / 1800) + Math.random() * 0.45;
+              spawnTimer.current = Math.max(0.68, 1.32 - score.current / 2000) + Math.random() * 0.35;
             }
           } else {
             const step = patternQueueRef.current.shift();
@@ -261,19 +272,21 @@ export const GameCanvas = forwardRef<GameCanvasHandle, Props>(function GameCanva
                 ? { width: 30 + Math.random() * 12, height: 38 + Math.random() * 25 }
                 : kind === 'monolith'
                   ? { width: 28 + Math.random() * 15, height: 48 + Math.random() * 24 }
-                  : { width: 58, height: 92 + Math.random() * 12 };
+                  : { width: 58, height: 50 + Math.random() * 8 };
               obstacles.current.push({ x: WIDTH + 30, width: dimensions.width, height: dimensions.height, kind, passed: false });
               spawnTimer.current = score.current < 60
-                ? Math.max(0.72, 1.45 - score.current / 1800) + Math.random() * 0.45
+                ? Math.max(0.68, 1.32 - score.current / 2000) + Math.random() * 0.35
                 : Math.max(0.95, step.delay);
             } else {
-              spawnTimer.current = Math.max(0.72, 1.45 - score.current / 1800) + Math.random() * 0.45;
+              spawnTimer.current = Math.max(0.68, 1.32 - score.current / 2000) + Math.random() * 0.35;
             }
           }
         }
         obstacles.current.forEach((obstacle) => { obstacle.x -= currentSpeed * simDt; });
         obstacles.current = obstacles.current.filter((obstacle) => obstacle.x + obstacle.width > -20);
-        const playerBox = { x: 145 + 8, y: runner.current.y - 51 + 7, w: 38, h: 45 };
+        const playerBox = runner.current.ducking
+          ? { x: 145 + 8, y: GROUND - 24, w: 38, h: 24 }
+          : { x: 145 + 8, y: runner.current.y - 51 + 7, w: 38, h: 45 };
         for (const obstacle of obstacles.current) {
           const obstacleY = obstacle.kind === 'drone' ? GROUND - obstacle.height - 3 : GROUND - obstacle.height + 8;
           const obstacleBox = { x: obstacle.x + 4, y: obstacleY, w: obstacle.width - 8, h: obstacle.kind === 'drone' ? 22 : obstacle.height - 8 };
@@ -468,7 +481,7 @@ export const GameCanvas = forwardRef<GameCanvasHandle, Props>(function GameCanva
       ctx.translate(145, runner.current.y);
       ctx.scale(1 - squash, 1 + squash);
       ctx.translate(-145, -runner.current.y);
-      drawAvatar(ctx, avatarRef.current.id, avatarRef.current.color, 145, runner.current.y, runner.current.runCycle, !runner.current.onGround);
+      drawAvatar(ctx, avatarRef.current.id, avatarRef.current.color, 145, runner.current.y, runner.current.runCycle, !runner.current.onGround, runner.current.ducking);
       ctx.restore();
 
       const partDt = simDt;
@@ -517,6 +530,13 @@ export const GameCanvas = forwardRef<GameCanvasHandle, Props>(function GameCanva
         else if (statusRef.current === 'paused') { event.preventDefault(); setStatus('running'); }
         return;
       }
+      if (event.code === 'ArrowDown' || event.code === 'KeyS') {
+        const target = event.target as HTMLElement | null;
+        if (target && (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target.isContentEditable)) return;
+        event.preventDefault();
+        duckHeld.current = true;
+        return;
+      }
       if (event.code === 'Space' || event.code === 'ArrowUp' || event.code === 'KeyW') {
         const target = event.target as HTMLElement | null;
         const editing = Boolean(target && (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target.isContentEditable));
@@ -530,9 +550,20 @@ export const GameCanvas = forwardRef<GameCanvasHandle, Props>(function GameCanva
         if (statusRef.current === 'running') { event.preventDefault(); jump(); }
       }
     };
+    const onKeyUp = (event: KeyboardEvent) => {
+      if (event.code === 'ArrowDown' || event.code === 'KeyS') duckHeld.current = false;
+    };
+    const onBlur = () => { duckHeld.current = false; };
     window.addEventListener('keydown', onKeyDown);
-    return () => { window.cancelAnimationFrame(frame); window.removeEventListener('keydown', onKeyDown); };
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.cancelAnimationFrame(frame);
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
+    };
   }, [onGameOver, onScore, jump, setStatus, start]);
 
-  return <canvas ref={canvasRef} className="game-canvas" width={WIDTH} height={HEIGHT} aria-label="Jeu de course DUSTBOUND RUN. Appuie sur Espace ou touche l'écran pour sauter." onPointerDown={() => jump()} />;
+  return <canvas ref={canvasRef} className="game-canvas" width={WIDTH} height={HEIGHT} aria-label="Jeu de course DUSTBOUND RUN. Espace ou touche l'écran pour sauter, flèche bas pour s'abaisser sous les drones." onPointerDown={() => jump()} />;
 });
