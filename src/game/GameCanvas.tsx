@@ -247,8 +247,9 @@ export const GameCanvas = forwardRef<GameCanvasHandle, Props>(function GameCanva
                   ? { width: 28 + Math.random() * 15, height: 48 + Math.random() * 24 }
                   : { width: 58, height: 92 + Math.random() * 12 };
               obstacles.current.push({ x: WIDTH + 30, width: dimensions.width, height: dimensions.height, kind, passed: false });
-              const base = Math.max(0.72, 1.45 - score.current / 1800) + Math.random() * 0.45;
-              spawnTimer.current = Math.max(base, first.delay);
+              spawnTimer.current = score.current < 60
+                ? Math.max(0.72, 1.45 - score.current / 1800) + Math.random() * 0.45
+                : Math.max(0.95, first.delay);
             } else {
               spawnTimer.current = Math.max(0.72, 1.45 - score.current / 1800) + Math.random() * 0.45;
             }
@@ -262,8 +263,9 @@ export const GameCanvas = forwardRef<GameCanvasHandle, Props>(function GameCanva
                   ? { width: 28 + Math.random() * 15, height: 48 + Math.random() * 24 }
                   : { width: 58, height: 92 + Math.random() * 12 };
               obstacles.current.push({ x: WIDTH + 30, width: dimensions.width, height: dimensions.height, kind, passed: false });
-              const base = Math.max(0.72, 1.45 - score.current / 1800) + Math.random() * 0.45;
-              spawnTimer.current = Math.max(base, step.delay);
+              spawnTimer.current = score.current < 60
+                ? Math.max(0.72, 1.45 - score.current / 1800) + Math.random() * 0.45
+                : Math.max(0.95, step.delay);
             } else {
               spawnTimer.current = Math.max(0.72, 1.45 - score.current / 1800) + Math.random() * 0.45;
             }
