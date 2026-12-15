@@ -1,3 +1,5 @@
+import { readSettings, SETTINGS_EVENT, type GameSettings } from './settings';
+
 export type SfxKind = 'jump' | 'land' | 'over' | 'milestone';
 
 let audioContext: AudioContext | null = null;
@@ -5,14 +7,7 @@ let masterGain: GainNode | null = null;
 let currentMuted = false;
 
 function getMutedInitial(): boolean {
-  try {
-    const raw = localStorage.getItem('dustbound:settings');
-    if (!raw) return false;
-    const parsed = JSON.parse(raw) as { muted?: unknown };
-    return parsed.muted === true;
-  } catch {
-    return false;
-  }
+  return readSettings().muted;
 }
 
 function ensureAudioContext(): AudioContext | null {
@@ -106,18 +101,9 @@ export function playSfx(kind: SfxKind): void {
 (function initMutedState(): void {
   currentMuted = getMutedInitial();
   if (typeof window !== 'undefined') {
-    window.addEventListener('dustbound:settings', () => {
-      try {
-        const raw = localStorage.getItem('dustbound:settings');
-        if (!raw) {
-          applyMutedToGain(false);
-          return;
-        }
-        const parsed = JSON.parse(raw) as { muted?: unknown };
-        applyMutedToGain(parsed.muted === true);
-      } catch {
-        applyMutedToGain(false);
-      }
+    window.addEventListener(SETTINGS_EVENT, (event: Event) => {
+      const detail = (event as CustomEvent<GameSettings>).detail;
+      applyMutedToGain(Boolean(detail && detail.muted));
     });
   }
 })();

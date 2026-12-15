@@ -60,14 +60,11 @@ export default function App() {
   const handleScore = useCallback((next: number) => setScore(next), []);
   const handleGameOver = useCallback((finalScore: number) => {
     setScore(finalScore);
-    setBest((previous) => {
-      const next = Math.max(previous, finalScore);
-      localStorage.setItem(BEST_KEY, String(next));
-      return next;
-    });
+    setBest((previous) => Math.max(previous, finalScore));
     setSavedMessage('');
     setScoreError('');
   }, []);
+  useEffect(() => { localStorage.setItem(BEST_KEY, String(best)); }, [best]);
 
   const startGame = () => {
     setSavedMessage('');

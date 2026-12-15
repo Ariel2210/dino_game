@@ -1,4 +1,4 @@
-import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react';
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef } from 'react';
 import type { AvatarId, GameStatus, PlayerAvatar } from '../types';
 import { readSettings, subscribeSettings } from '../lib/settings';
 import { playSfx, unlockAudio } from '../lib/audio';
@@ -147,12 +147,12 @@ export const GameCanvas = forwardRef<GameCanvasHandle, Props>(function GameCanva
     return unsubscribe;
   }, []);
 
-  const setStatus = (status: GameStatus) => {
+  const setStatus = useCallback((status: GameStatus) => {
     statusRef.current = status;
     onStatus(status);
-  };
+  }, [onStatus]);
 
-  const start = () => {
+  const start = useCallback(() => {
     unlockAudio();
     runner.current = { y: GROUND, vy: 0, onGround: true, runCycle: 0 };
     obstacles.current = [];
@@ -171,13 +171,13 @@ export const GameCanvas = forwardRef<GameCanvasHandle, Props>(function GameCanva
     lastMilestoneRef.current = 0;
     onScore(0);
     setStatus('running');
-  };
+  }, [onScore, setStatus]);
 
-  const pause = () => { if (statusRef.current === 'running') setStatus('paused'); };
-  const resume = () => { if (statusRef.current === 'paused') setStatus('running'); };
-  useImperativeHandle(ref, () => ({ start, pause, resume }), []);
+  const pause = useCallback(() => { if (statusRef.current === 'running') setStatus('paused'); }, [setStatus]);
+  const resume = useCallback(() => { if (statusRef.current === 'paused') setStatus('running'); }, [setStatus]);
+  useImperativeHandle(ref, () => ({ start, pause, resume }), [start, pause, resume]);
 
-  const jump = () => {
+  const jump = useCallback(() => {
     if (statusRef.current !== 'running' || !runner.current.onGround) return;
     unlockAudio();
     runner.current.vy = -690;
@@ -190,7 +190,7 @@ export const GameCanvas = forwardRef<GameCanvasHandle, Props>(function GameCanva
       squashRef.current = -0.16;
     }
     for (let i = 0; i < 7; i += 1) particles.current.push({ x: 148 + Math.random() * 18, y: GROUND - 3, vx: -40 - Math.random() * 100, vy: -20 - Math.random() * 65, life: .35, maxLife: .35, size: 2 + Math.random() * 3 });
-  };
+  }, []);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -517,10 +517,10 @@ export const GameCanvas = forwardRef<GameCanvasHandle, Props>(function GameCanva
       }
       if (event.code === 'Space' || event.code === 'ArrowUp' || event.code === 'KeyW') {
         const target = event.target as HTMLElement | null;
-        if (target && (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target.isContentEditable)) {
-          return;
-        }
+        const editing = Boolean(target && (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target.isContentEditable));
+        if (editing) return;
         if (statusRef.current === 'over') {
+          if (target?.closest('button, a, select')) return;
           event.preventDefault();
           start();
           return;
@@ -530,7 +530,7 @@ export const GameCanvas = forwardRef<GameCanvasHandle, Props>(function GameCanva
     };
     window.addEventListener('keydown', onKeyDown);
     return () => { window.cancelAnimationFrame(frame); window.removeEventListener('keydown', onKeyDown); };
-  }, [onGameOver, onScore, onStatus]);
+  }, [onGameOver, onScore, jump, setStatus, start]);
 
   return <canvas ref={canvasRef} className="game-canvas" width={WIDTH} height={HEIGHT} aria-label="Jeu de course DUSTBOUND RUN. Appuie sur Espace ou touche l'écran pour sauter." onPointerDown={() => jump()} />;
 });
